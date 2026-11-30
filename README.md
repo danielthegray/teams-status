@@ -55,6 +55,91 @@ rsvg-convert -w 192 -h 192 icon.svg -o icon-192.png
 Keep icons full-bleed (no transparent corners) with the important part in the
 middle 80%, since Android crops them into its own shape.
 
+## Running `teams-status`
+
+### Run as a systemd service
+
+Install the binary somewhere system-wide:
+
+```bash
+sudo install -m 0755 teams-status /usr/local/bin/teams-status
+```
+
+Create `/etc/systemd/system/teams-status.service`:
+
+```ini
+[Unit]
+Description=Teams call status page and MQTT broker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# HTTP only: serve the page directly on the network
+ExecStart=/usr/local/bin/teams-status -listen :8080
+# Behind Caddy (HTTPS): only reachable through the proxy
+#ExecStart=/usr/local/bin/teams-status -listen 127.0.0.1:8080
+# Add -allow-from <laptop-ip> to either line to accept MQTT only from your laptop
+
+Restart=on-failure
+RestartSec=5
+
+# Runs as a throwaway unprivileged user; no account to create
+DynamicUser=yes
+
+# Hardening: the service needs nothing but the network
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Uncomment the `ExecStart` line that matches your setup and comment out the
+other one. Then enable and start it:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now teams-status
+```
+
+Check that it's running and watch its log:
+
+```bash
+systemctl status teams-status
+journalctl -u teams-status -f
+```
+
+To update, copy the new binary over the old one and restart:
+
+```bash
+sudo install -m 0755 teams-status /usr/local/bin/teams-status
+sudo systemctl restart teams-status
+```
+
+The service keeps no files: state lives in memory and is rebuilt within seconds
+of teams-for-linux reconnecting after a restart.
+
+### Run from crontab
+
+If you don't have / don't like systemd, you can add plop the `teams-status` binary
+file down somewhere on your machine, and add the following to your crontab:
+
+```
+@reboot screen -S teams-status -d -m /home/user/teams-status -listen :8080
+```
+
 ## Configure teams-for-linux (laptop)
 
 Edit the teams-for-linux config file, creating it if it doesn't exist:
@@ -131,7 +216,9 @@ Then, run the binary so the page is only reachable through Caddy:
 No extra Caddy settings are needed **if your server is publicly accessible**. If you're like me,
 and keep your server off of the internet, you can use one of the Caddy plugins to respond to the
 ACME challenge of LetsEncrypt via (for example) the Route53 plugin DNS challenge, which gives you
-a fully valid HTTPS certificate without needing to ever put the server online.
+a fully valid HTTPS certificate without needing to ever put the server online. You will, of course,
+also need to set up some local DNS server (like [PiHole](https://pi-hole.net/), or
+[Blocky](https://0xerr0r.github.io/blocky/)) to do the name →  IP address mapping.
 
 The live MQQT updates (the events sent from Teams itself) are sent directly to the `teams-status` program
 on the HTTP port 1883 (not through Caddy).
