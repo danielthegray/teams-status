@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teams status</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #f6f3ec;
+    --ink-soft: rgba(246, 243, 236, 0.72);
+    --rule: rgba(246, 243, 236, 0.22);
+    --oncall: #b3122a;
+    --available: #1d6b57;
+    --busy: #8f3b1c;
+    --away: #9a6b12;
+    --offline: #3b3f46;
+    --unknown: #2c3440;
+    --sign: var(--unknown);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --oncall: #8e0f22;
+      --available: #164f41;
+      --busy: #6e2e16;
+      --away: #6f4e0d;
+      --offline: #26292e;
+      --unknown: #1c222b;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--sign);
+    color: var(--ink);
+    font-family: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", "DejaVu Sans Condensed", sans-serif;
+    display: grid;
+    grid-template-rows: 1fr auto;
+    transition: background-color 0.6s ease;
+  }
+  .sign {
+    align-self: center;
+    padding: 6vh 7vw;
+    max-width: 1100px;
+  }
+  .state {
+    margin: 0;
+    font-weight: 800;
+    font-stretch: condensed;
+    font-size: clamp(3.5rem, 14vw, 11rem);
+    line-height: 0.9;
+    letter-spacing: -0.01em;
+  }
+  .detail {
+    margin: 1.2rem 0 0;
+    font-size: clamp(1.1rem, 2.6vw, 1.6rem);
+    color: var(--ink-soft);
+    max-width: 40ch;
+  }
+  .media {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem 1.6rem;
+    margin: 2rem 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: 1.15rem;
+  }
+  .media li::before {
+    content: "";
+    display: inline-block;
+    width: 0.55em;
+    height: 0.55em;
+    margin-right: 0.45em;
+    border-radius: 50%;
+    border: 2px solid var(--ink);
+    vertical-align: 0.05em;
+  }
+  .media li.on::before { background: var(--ink); }
+  body.oncall .state { animation: breathe 2.8s ease-in-out infinite; }
+  @keyframes breathe { 50% { opacity: 0.78; } }
+  @media (prefers-reduced-motion: reduce) {
+    body { transition: none; }
+    body.oncall .state { animation: none; }
+  }
+  footer {
+    padding: 1rem 7vw 1.4rem;
+    border-top: 1px solid var(--rule);
+    font-family: system-ui, sans-serif;
+    font-size: 0.85rem;
+    color: var(--ink-soft);
+  }
+  details summary { cursor: pointer; }
+  summary:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  .raw-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; margin-top: 0.6rem; min-width: 100%; }
+  td { padding: 0.3rem 1rem 0.3rem 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  td:first-child { white-space: nowrap; }
+  td:nth-child(2) { word-break: break-word; }
+  .link-state { float: right; }
+</style>
+</head>
+<body>
+  <main class="sign">
+    <h1 class="state" id="state">Checking…</h1>
+    <p class="detail" id="detail">Waiting for the first update from Teams.</p>
+    <ul class="media" id="media" hidden></ul>
+  </main>
+
+  <footer>
+    <span class="link-state" id="link">Connecting</span>
+    <details>
+      <summary>Everything Teams is reporting</summary>
+      <div class="raw-wrap"><table id="raw"></table></div>
+    </details>
+  </footer>
+
+<script>
+  const PRESENCE = {
+    available:    { label: "Available",      color: "--available" },
+    busy:         { label: "Busy",           color: "--busy" },
+    donotdisturb: { label: "Do not disturb", color: "--busy" },
+    presenting:   { label: "Presenting",     color: "--oncall" },
+    away:         { label: "Away",           color: "--away" },
+    berightback:  { label: "Be right back",  color: "--away" },
+    offline:      { label: "Offline",        color: "--offline" },
+  };
+
+  const isOn = v => v === true || v === "true" || v === "on" || v === 1;
+  const asText = v => (typeof v === "object" && v !== null) ? JSON.stringify(v) : String(v);
+  const nice = k => k.replace(/[-_/]+/g, " ").replace(/^./, c => c.toUpperCase());
+
+  function ago(iso) {
+    const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000));
+    if (s < 60) return "just now";
+    if (s < 3600) return Math.round(s / 60) + " min ago";
+    if (s < 86400) return Math.round(s / 3600) + " h ago";
+    return Math.round(s / 86400) + " d ago";
+  }
+
+  function presenceOf(state) {
+    const v = state.status && state.status.value;
+    const name = (v && typeof v === "object") ? v.status : v;
+    if (!name) return null;
+    const key = String(name).toLowerCase().replace(/[^a-z]/g, "");
+    return PRESENCE[key] || { label: nice(String(name)), color: "--unknown" };
+  }
+
+  let last = {};
+
+  function render(state) {
+    last = state;
+    const presence = presenceOf(state);
+    const call = state["in-call"];
+    const inCall = call ? isOn(call.value) : false;
+
+    let headline = "No status yet", detail = "Teams hasn’t reported anything. Is teams-for-linux running with MQTT enabled?", color = "--unknown";
+    if (inCall) {
+      headline = "On a call";
+      detail = "Please don’t interrupt" + (presence ? ". Teams presence: " + presence.label.toLowerCase() + "." : ".");
+      color = "--oncall";
+    } else if (presence) {
+      headline = presence.label;
+      detail = call ? "Not on a call." : "Presence from Teams.";
+      color = presence.color;
+    }
+
+    const newest = Object.values(state).map(e => e.updated).sort().pop();
+    if (newest) detail += " Updated " + ago(newest) + ".";
+
+    document.getElementById("state").textContent = headline;
+    document.getElementById("detail").textContent = detail;
+    document.title = headline + " · Teams status";
+    document.documentElement.style.setProperty("--sign", "var(" + color + ")");
+    document.body.classList.toggle("oncall", inCall);
+
+    // Camera, microphone, screen sharing: whatever media topics Teams publishes.
+    const media = document.getElementById("media");
+    media.replaceChildren();
+    if (inCall) {
+      for (const [key, e] of Object.entries(state)) {
+        if (!/camera|video|mic|screen|shar/i.test(key)) continue;
+        const li = document.createElement("li");
+        const v = e.value;
+        if (typeof v === "boolean" || v === "true" || v === "false") {
+          li.textContent = nice(key) + (isOn(v) ? " on" : " off");
+          li.classList.toggle("on", isOn(v));
+        } else {
+          li.textContent = nice(key) + ": " + asText(v);
+          li.classList.toggle("on", !/off|muted|false/i.test(asText(v)));
+        }
+        media.append(li);
+      }
+    }
+    media.hidden = media.children.length === 0;
+
+    const raw = document.getElementById("raw");
+    raw.replaceChildren();
+    for (const key of Object.keys(state).sort()) {
+      const tr = raw.insertRow();
+      tr.insertCell().textContent = key;
+      tr.insertCell().textContent = asText(state[key].value);
+      tr.insertCell().textContent = ago(state[key].updated);
+    }
+  }
+
+  const link = document.getElementById("link");
+  const es = new EventSource("/events");
+  es.onopen = () => { link.textContent = "Live"; };
+  es.onerror = () => { link.textContent = "Reconnecting to server…"; };
+  es.onmessage = ev => { try { render(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
+
+  setInterval(() => render(last), 30000); // keep "updated … ago" fresh
+</script>
+</body>
+</html>
