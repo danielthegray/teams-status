@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Teams status</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="theme-color" content="#2c3440" id="theme-color">
 <style>
   :root {
     color-scheme: light;
@@ -99,6 +103,20 @@
   td:first-child { white-space: nowrap; }
   td:nth-child(2) { word-break: break-word; }
   .link-state { float: right; }
+  .wake {
+    float: right;
+    clear: right;
+    margin-top: 0.5rem;
+    font: inherit;
+    color: var(--ink);
+    background: transparent;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    padding: 0.3rem 0.9rem;
+    cursor: pointer;
+  }
+  .wake[aria-pressed="true"] { background: var(--ink); color: var(--sign); border-color: var(--ink); }
+  .wake:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
 </style>
 </head>
 <body>
@@ -110,6 +128,7 @@
 
   <footer>
     <span class="link-state" id="link">Connecting</span>
+    <button class="wake" id="wake" type="button" aria-pressed="false" hidden>Keep screen on</button>
     <details>
       <summary>Everything Teams is reporting</summary>
       <div class="raw-wrap"><table id="raw"></table></div>
@@ -148,6 +167,7 @@
   }
 
   let last = {};
+  let unavailable = false;
 
   function render(state) {
     last = state;
@@ -155,8 +175,19 @@
     const call = state["in-call"];
     const inCall = call ? isOn(call.value) : false;
 
+    const teams = state.connected;
+    const teamsDown = teams && !isOn(teams.value);
+
     let headline = "No status yet", detail = "Teams hasn’t reported anything. Is teams-for-linux running with MQTT enabled?", color = "--unknown";
-    if (inCall) {
+    if (unavailable) {
+      headline = "Status unavailable";
+      detail = "Can’t reach the status server. Retrying automatically.";
+      color = "--unknown";
+    } else if (teamsDown) {
+      headline = "Offline";
+      detail = "Teams isn’t running right now.";
+      color = "--offline";
+    } else if (inCall) {
       headline = "On a call";
       detail = "Please don’t interrupt" + (presence ? ". Teams presence: " + presence.label.toLowerCase() + "." : ".");
       color = "--oncall";
@@ -167,18 +198,20 @@
     }
 
     const newest = Object.values(state).map(e => e.updated).sort().pop();
-    if (newest) detail += " Updated " + ago(newest) + ".";
+    if (newest && !unavailable) detail += " Updated " + ago(newest) + ".";
 
     document.getElementById("state").textContent = headline;
     document.getElementById("detail").textContent = detail;
     document.title = headline + " · Teams status";
     document.documentElement.style.setProperty("--sign", "var(" + color + ")");
-    document.body.classList.toggle("oncall", inCall);
+    const hex = getComputedStyle(document.documentElement).getPropertyValue(color).trim();
+    if (hex) document.getElementById("theme-color").setAttribute("content", hex); // phone status bar matches the sign
+    document.body.classList.toggle("oncall", inCall && !unavailable && !teamsDown);
 
     // Camera, microphone, screen sharing: whatever media topics Teams publishes.
     const media = document.getElementById("media");
     media.replaceChildren();
-    if (inCall) {
+    if (inCall && !unavailable && !teamsDown) {
       for (const [key, e] of Object.entries(state)) {
         if (!/camera|video|mic|screen|shar/i.test(key)) continue;
         const li = document.createElement("li");
@@ -207,11 +240,55 @@
 
   const link = document.getElementById("link");
   const es = new EventSource("/events");
-  es.onopen = () => { link.textContent = "Live"; };
-  es.onerror = () => { link.textContent = "Reconnecting to server…"; };
+  let downTimer = null;
+  es.onopen = () => {
+    clearTimeout(downTimer);
+    downTimer = null;
+    link.textContent = "Live";
+    if (unavailable) { unavailable = false; render(last); }
+  };
+  es.onerror = () => {
+    link.textContent = "Reconnecting…";
+    // Don't keep showing a stale "On a call" if the server is gone.
+    if (!downTimer) downTimer = setTimeout(() => { unavailable = true; render(last); }, 15000);
+  };
   es.onmessage = ev => { try { render(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
 
   setInterval(() => render(last), 30000); // keep "updated … ago" fresh
+
+  // Keep the screen awake, e.g. for an old phone or tablet used as a door sign.
+  const wakeBtn = document.getElementById("wake");
+  let wantAwake = false, wakeLock = null;
+  try { wantAwake = localStorage.getItem("keepAwake") === "1"; } catch (e) {}
+
+  async function applyWake() {
+    wakeBtn.setAttribute("aria-pressed", String(wantAwake));
+    if (wantAwake && !wakeLock && document.visibilityState === "visible") {
+      try {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      } catch (e) { console.warn("Wake lock refused:", e); }
+    } else if (!wantAwake && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  }
+
+  if ("wakeLock" in navigator) {
+    wakeBtn.hidden = false;
+    wakeBtn.addEventListener("click", () => {
+      wantAwake = !wantAwake;
+      try { localStorage.setItem("keepAwake", wantAwake ? "1" : "0"); } catch (e) {}
+      applyWake();
+    });
+    // The lock is dropped whenever the app goes to the background; take it back on return.
+    document.addEventListener("visibilitychange", applyWake);
+    applyWake();
+  }
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("Service worker:", e));
+  }
 </script>
 </body>
 </html>

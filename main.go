@@ -30,6 +30,36 @@ import (
 //go:embed index.html
 var indexHTML []byte
 
+// Home-screen icons: square, full-bleed PNGs with the important part in the
+// middle 80%, since Android launchers crop them into circles or squircles.
+//
+//go:embed icon-192.png
+var icon192 []byte
+
+//go:embed icon-512.png
+var icon512 []byte
+
+//go:embed sw.js
+var serviceWorker []byte
+
+const manifest = `{
+  "id": "/",
+  "name": "Teams status",
+  "short_name": "Teams status",
+  "description": "Whether I'm on a Teams call right now",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#2c3440",
+  "theme_color": "#2c3440",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}`
+
 // ---------------------------------------------------------------- state hub
 
 type entry struct {
@@ -208,6 +238,28 @@ func main() {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(indexHTML)
+	})
+
+	png := func(b []byte) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			w.Write(b)
+		}
+	}
+	mux.HandleFunc("GET /icon-192.png", png(icon192))
+	mux.HandleFunc("GET /icon-512.png", png(icon512))
+	mux.HandleFunc("GET /favicon.ico", png(icon192)) // browsers ask for this on their own
+
+	mux.HandleFunc("GET /sw.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache") // so updates to the worker are picked up
+		w.Write(serviceWorker)
+	})
+
+	mux.HandleFunc("GET /manifest.webmanifest", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/manifest+json")
+		w.Write([]byte(manifest))
 	})
 
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
